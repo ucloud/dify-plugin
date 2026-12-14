@@ -40,9 +40,63 @@ FILTER_KEYWORDS = [
     "kling",
     "seedance",
     "seedream",
-    "hailuo"
+    "hailuo",
+    "bge",
+    "audio",
+    "transcribe",
+    "tools",
+    "web-search",
+    "tripo",
+    "happywan",
+    "seed3d",
+    "-batch"
 ]
-FILTER_EXACT = ["gpt-5.4-pro","easydoc-emr-mask","easydoc-extract","easydoc-fin-chat","easydoc-parse-premium"]
+# Non-chat or intentionally not published models.
+FILTER_EXACT = [
+    "gpt-5.4-pro",
+    "easydoc-emr-mask",
+    "easydoc-extract",
+    "easydoc-fin-chat",
+    "easydoc-parse-premium",
+    "glm-5.1",
+    "glm-5.3-flashx",
+    "MiniMax-H3",
+    "MiniMax-H3-Max",
+    "minimax-h3-lite",
+    "minimax-h3-context-ir",
+    "MiniMax-M2",
+    "MiniMax-M2.1",
+    "MiniMax-M2.1-lightning",
+    "Qwen/Qwen3-Coder",
+    "deepseek-v4.1-flash-sg",
+    "deepseek-v4-flash-vision-exp",
+    "zai-org/glm-4.6",
+    "zai-org/glm-4.6v",
+]
+
+# Context window and default max output tokens, taken from /v1/models/{id}.
+CONTEXT_OVERRIDES = {
+    "glm-5.4": (1000000, 32000),
+    "kimi-k3.1-pro": (1000000, 32000),
+    "kimi-k3.1-pro-highspeed": (1000000, 32000),
+    "minimax-m4": (1000000, 16000),
+    "minimax-m3.1-flash": (1000000, 32000),
+    "qwen4-max": (1000000, 32000),
+    "qwen3.8-max": (1024000, 32000),
+    "qwen3.8-flash": (1000000, 32000),
+    "qwen3.8-omni-flash": (1000000, 32000),
+    "qwen3.7-flash": (1000000, 32000),
+    "doubao-seed-2-1-pro-260915": (1024000, 32000),
+    "mimo-v2.6-pro-ultraspeed": (1000000, 32000),
+    "ling-3.2-air": (1000000, 32000),
+    "hy4": (1024000, 32000),
+    "hy4-flash": (1024000, 32000),
+    "spark-x2.6": (1000000, 16000),
+}
+
+# Hand-maintained YAMLs. Gemini-protocol models are exposed on /v1beta and are
+# not returned by the OpenAI-compatible /v1/models endpoint.
+MANUAL_MODEL_IDS = ["gemini-nano-banana-3"]
 
 YAML_TEMPLATE = """model: {model_id}
 label:
@@ -211,6 +265,7 @@ ENABLE_THINKING_OFF = """  - name: enable_thinking
 """
 
 # Models exposing a `thinking.type` switch (enabled / disabled).
+# Verified against api.modelverse.cn: disabled drops reasoning tokens to zero.
 THINKING_SWITCH_MODELS = {
     "deepseek-v4-1-flash",
     "deepseek-v4-1-flash-1017",
@@ -219,14 +274,22 @@ THINKING_SWITCH_MODELS = {
     "deepseek-v4-pro-0813",
     "deepseek-v4-pro-0813-sg",
     "deepseek-v4-pro-sg",
+    "doubao-seed-2-1-pro-260915",
+    "glm-5-4",
     "glm-5-2",
     "glm-5-2-sg",
+    "hy4",
+    "hy4-flash",
     "kimi-k2-6",
+    "kimi-k3-1-pro",
+    "ling-3-2-air",
     "lingdt-3-0-flash",
     "mimo-v2-5",
     "mimo-v2-5-pro",
     "mimo-v2-6-flash",
     "mimo-v2-6-pro",
+    "mimo-v2-6-pro-ultraspeed",
+    "spark-x2-6",
     "zai-org-glm-4-6",
     "zai-org-glm-4-6v",
     "zai-org-glm-4-7",
@@ -251,6 +314,10 @@ QWEN_THINKING_ON_MODELS = {
     "qwen3-7-max",
     "qwen3-7-plus",
     "qwen3-8-max",
+    "qwen3-7-flash",
+    "qwen3-8-flash",
+    "qwen3-8-omni-flash",
+    "qwen4-max",
 }
 
 # Qwen / ERNIE hybrid models: thinking is off by default.
@@ -292,9 +359,10 @@ def main():
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-    # Remove old generated YAMLs (keep llm.py)
+    # Remove old generated YAMLs (keep llm.py and hand-maintained YAMLs)
+    manual_files = {model_id_to_filename(mid) for mid in MANUAL_MODEL_IDS}
     for f in os.listdir(OUTPUT_DIR):
-        if f.endswith(".yaml"):
+        if f.endswith(".yaml") and f not in manual_files and f != "_position.yaml":
             os.remove(os.path.join(OUTPUT_DIR, f))
     print("Cleaned old YAML files")
 
@@ -305,7 +373,9 @@ def main():
         filename = model_id_to_filename(model_id)
         label = model_id_to_label(model_id)
 
-        if is_claude_1m(model_id):
+        if model_id in CONTEXT_OVERRIDES:
+            context_size, default_max_tokens = CONTEXT_OVERRIDES[model_id]
+        elif is_claude_1m(model_id):
             context_size = 1000000
             default_max_tokens = 32000
         elif is_gpt_5_4_plus(model_id):
@@ -329,11 +399,12 @@ def main():
         generated.append(model_id)
 
     # Generate _position.yaml
-    position_content = "\n".join(f"- {mid}" for mid in generated) + "\n"
+    position_models = sorted(set(generated) | set(MANUAL_MODEL_IDS), key=str.lower)
+    position_content = "\n".join(f"- {mid}" for mid in position_models) + "\n"
     with open(os.path.join(OUTPUT_DIR, "_position.yaml"), "w") as f:
         f.write(position_content)
 
-    print(f"Generated {len(generated)} model YAML files + _position.yaml")
+    print(f"Generated {len(generated)} model YAML files + _position.yaml ({len(position_models)} models)")
     for mid in generated:
         print(f"  {mid}")
 

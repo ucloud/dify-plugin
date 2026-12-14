@@ -1,7 +1,7 @@
-model: qwen3-max-preview
+model: qwen3.8-omni-flash
 label:
-  zh_Hans: qwen3-max-preview
-  en_US: qwen3-max-preview
+  zh_Hans: qwen3.8-omni-flash
+  en_US: qwen3.8-omni-flash
 model_type: llm
 features:
   - multi-tool-call
@@ -11,7 +11,7 @@ features:
   - tool-call
 model_properties:
   mode: chat
-  context_size: 262144
+  context_size: 1000000
 parameter_rules:
   - name: temperature
     use_template: temperature
@@ -23,7 +23,7 @@ parameter_rules:
     use_template: frequency_penalty
   - name: max_tokens
     use_template: max_tokens
-    default: 16000
+    default: 32000
     min: 1
     max: 65535
   - name: response_format
@@ -37,9 +37,9 @@ parameter_rules:
       zh_Hans: 是否开启思考模式（enable_thinking）。关闭后模型直接回答，可降低延迟与 Token 消耗。
       en_US: Whether to enable thinking (enable_thinking). Disable it to reduce latency and token usage.
     required: false
-    default: false
+    default: true
 pricing:
-  input: '0.006'
-  output: '0.024'
+  input: '0.0008'
+  output: '0.0027'
   unit: '0.001'
   currency: CNY

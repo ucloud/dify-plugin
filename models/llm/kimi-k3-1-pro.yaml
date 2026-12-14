@@ -1,7 +1,7 @@
-model: kimi-k2.6
+model: kimi-k3.1-pro
 label:
-  zh_Hans: kimi-k2.6
-  en_US: kimi-k2.6
+  zh_Hans: kimi-k3.1-pro
+  en_US: kimi-k3.1-pro
 model_type: llm
 features:
   - multi-tool-call
@@ -11,7 +11,7 @@ features:
   - tool-call
 model_properties:
   mode: chat
-  context_size: 262144
+  context_size: 1000000
 parameter_rules:
   - name: temperature
     use_template: temperature
@@ -23,7 +23,7 @@ parameter_rules:
     use_template: frequency_penalty
   - name: max_tokens
     use_template: max_tokens
-    default: 16000
+    default: 32000
     min: 1
     max: 65535
   - name: response_format
@@ -42,7 +42,7 @@ parameter_rules:
       - enabled
       - disabled
 pricing:
-  input: '0.0065'
-  output: '0.027'
+  input: '0.013'
+  output: '0.068'
   unit: '0.001'
   currency: CNY
