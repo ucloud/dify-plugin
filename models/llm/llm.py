@@ -1,8 +1,11 @@
+import base64
+import json
 import logging
 import uuid
 from collections.abc import Generator
 from typing import Optional, Union, cast
 
+import httpx
 import openai
 import tiktoken
 from dify_plugin import LargeLanguageModel
@@ -29,10 +32,18 @@ from dify_plugin.entities.model.message import (
     PromptMessage,
     PromptMessageContentType,
     PromptMessageTool,
+    SystemPromptMessage,
     TextPromptMessageContent,
     ToolPromptMessage,
     UserPromptMessage,
 )
+
+# Gemini-protocol models (for example gemini-nano-banana-3) are served by
+# ModelVerse on the /v1beta Gemini-compatible endpoint instead of the
+# OpenAI-compatible /v1 endpoint.
+GEMINI_BASE_URL = "https://api.modelverse.cn/v1beta"
+GEMINI_TIMEOUT_SECONDS = 600.0
+GEMINI_CONNECT_TIMEOUT_SECONDS = 30.0
 
 
 class UcloudMaasLargeLanguageModel(LargeLanguageModel):
@@ -71,6 +82,9 @@ class UcloudMaasLargeLanguageModel(LargeLanguageModel):
         key = credentials.get("openai_api_key")
         if not key:
             raise CredentialsValidateFailedError("API Key is required")
+
+        if self._is_gemini_model(model):
+            return self._invoke_gemini(model, credentials, prompt_messages, model_parameters, stream)
 
         client = self._get_client(key)
 
@@ -143,6 +157,320 @@ class UcloudMaasLargeLanguageModel(LargeLanguageModel):
                 base_url="https://api.modelverse.cn/v1"
             )
         return self._client_cache[api_key]
+
+    @staticmethod
+    def _is_gemini_model(model: str) -> bool:
+        return (model or "").lower().startswith("gemini-")
+
+    @staticmethod
+    def _gemini_supports_image_output(model: str) -> bool:
+        name = (model or "").lower()
+        return "banana" in name or "image" in name
+
+    @staticmethod
+    def _gemini_headers(api_key: str) -> dict:
+        return {
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        }
+
+    @staticmethod
+    def _gemini_model_url(model: str, action: str) -> str:
+        model_name = (model or "").removeprefix("models/")
+        return f"{GEMINI_BASE_URL}/models/{model_name}:{action}"
+
+    @staticmethod
+    def _gemini_error_message(response: httpx.Response) -> str:
+        try:
+            payload = response.json()
+        except Exception:
+            return response.text[:500] if response.text else f"HTTP {response.status_code}"
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(error, dict):
+            return error.get("message") or json.dumps(error, ensure_ascii=False)
+        if error:
+            return str(error)
+        return json.dumps(payload, ensure_ascii=False)[:500]
+
+    def _raise_gemini_error(self, response: httpx.Response) -> None:
+        if response.status_code < 400:
+            return
+        if response.status_code in (401, 403):
+            raise CredentialsValidateFailedError("Invalid API Key")
+        message = self._gemini_error_message(response)
+        if response.status_code == 429:
+            raise InvokeError(f"Rate limit exceeded: {message}")
+        raise InvokeError(f"Gemini API error ({response.status_code}): {message}")
+
+    def _to_gemini_inline_data(self, content: ImagePromptMessageContent) -> dict:
+        data = content.data or ""
+        if data.startswith("data:"):
+            header, _, base64_data = data.partition(",")
+            mime_type = header[5:].split(";")[0] or "image/png"
+            return {"mimeType": mime_type, "data": base64_data}
+        if data.startswith(("http://", "https://")):
+            try:
+                response = httpx.get(data, timeout=GEMINI_CONNECT_TIMEOUT_SECONDS, follow_redirects=True)
+                response.raise_for_status()
+            except httpx.HTTPError as e:
+                raise InvokeError(f"Failed to download image for Gemini input: {str(e)}")
+            mime_type = response.headers.get("content-type", "image/png").split(";")[0]
+            return {"mimeType": mime_type, "data": base64.b64encode(response.content).decode()}
+        image_format = getattr(content, "format", None) or "png"
+        return {"mimeType": f"image/{image_format}", "data": data}
+
+    def _build_gemini_request(
+        self,
+        model: str,
+        prompt_messages: list[PromptMessage],
+        model_parameters: dict,
+    ) -> dict:
+        contents: list[dict] = []
+        system_texts: list[str] = []
+
+        for message in prompt_messages:
+            if isinstance(message, SystemPromptMessage):
+                if message.content:
+                    system_texts.append(message.content)
+                continue
+
+            role = "model" if isinstance(message, AssistantPromptMessage) else "user"
+            parts: list[dict] = []
+            if isinstance(message.content, list):
+                for content in message.content:
+                    if content.type == PromptMessageContentType.TEXT:
+                        text_content = cast(TextPromptMessageContent, content)
+                        if text_content.data:
+                            parts.append({"text": text_content.data})
+                    elif content.type == PromptMessageContentType.IMAGE:
+                        image_content = cast(ImagePromptMessageContent, content)
+                        parts.append({"inlineData": self._to_gemini_inline_data(image_content)})
+            elif isinstance(message.content, str) and message.content:
+                parts.append({"text": message.content})
+
+            if not parts:
+                continue
+            contents.append({"role": role, "parts": parts})
+
+        if system_texts:
+            system_text = "\n\n".join(system_texts)
+            if contents:
+                contents[0]["parts"].insert(0, {"text": system_text})
+            else:
+                contents.append({"role": "user", "parts": [{"text": system_text}]})
+
+        generation_config: dict = {
+            "responseModalities": ["TEXT", "IMAGE"] if self._gemini_supports_image_output(model) else ["TEXT"]
+        }
+        image_config: dict = {}
+        if model_parameters.get("aspect_ratio"):
+            image_config["aspectRatio"] = str(model_parameters["aspect_ratio"])
+        if model_parameters.get("image_size"):
+            image_config["imageSize"] = str(model_parameters["image_size"])
+        if image_config:
+            generation_config["imageConfig"] = image_config
+        if model_parameters.get("thinking_level"):
+            generation_config["thinkingConfig"] = {
+                "thinkingLevel": str(model_parameters["thinking_level"])
+            }
+
+        return {"contents": contents, "generationConfig": generation_config}
+
+    def _gemini_parts_to_content(self, parts: list[dict]) -> str:
+        chunks: list[str] = []
+        for part in parts:
+            if part.get("thought"):
+                continue
+            text = part.get("text")
+            if text:
+                chunks.append(text)
+            inline_data = part.get("inlineData") or part.get("inline_data")
+            if inline_data and inline_data.get("data"):
+                mime_type = inline_data.get("mimeType") or inline_data.get("mime_type") or "image/png"
+                chunks.append(f"data:{mime_type};base64,{inline_data['data']}")
+        return "\n".join(chunk for chunk in chunks if chunk)
+
+    @staticmethod
+    def _map_gemini_finish_reason(finish_reason: Optional[str]) -> str:
+        if finish_reason == "MAX_TOKENS":
+            return "length"
+        if finish_reason in ("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"):
+            return "content_filter"
+        return "stop"
+
+    def _gemini_finish_reason(self, data: dict) -> str:
+        candidates = data.get("candidates") or []
+        finish_reason = candidates[0].get("finishReason") if candidates else None
+        return self._map_gemini_finish_reason(finish_reason)
+
+    def _gemini_usage(
+        self,
+        model: str,
+        credentials: dict,
+        prompt_messages: list[PromptMessage],
+        usage_metadata: dict,
+    ) -> LLMUsage:
+        prompt_tokens = int(usage_metadata.get("promptTokenCount") or 0)
+        completion_tokens = int(usage_metadata.get("candidatesTokenCount") or 0) + int(
+            usage_metadata.get("thoughtsTokenCount") or 0
+        )
+        if not prompt_tokens:
+            prompt_tokens = self._num_tokens_from_messages(model, prompt_messages)
+        return self._calc_response_usage(model, credentials, prompt_tokens, completion_tokens)
+
+    def _invoke_gemini(
+        self,
+        model: str,
+        credentials: dict,
+        prompt_messages: list[PromptMessage],
+        model_parameters: dict,
+        stream: bool,
+    ) -> Union[LLMResult, Generator]:
+        payload = self._build_gemini_request(model, prompt_messages, model_parameters)
+        if stream:
+            return self._invoke_gemini_stream(model, credentials, payload, prompt_messages)
+        return self._invoke_gemini_sync(model, credentials, payload, prompt_messages)
+
+    def _invoke_gemini_sync(
+        self,
+        model: str,
+        credentials: dict,
+        payload: dict,
+        prompt_messages: list[PromptMessage],
+    ) -> LLMResult:
+        try:
+            response = httpx.post(
+                self._gemini_model_url(model, "generateContent"),
+                headers=self._gemini_headers(credentials.get("openai_api_key")),
+                json=payload,
+                timeout=httpx.Timeout(GEMINI_TIMEOUT_SECONDS, connect=GEMINI_CONNECT_TIMEOUT_SECONDS),
+            )
+        except httpx.HTTPError as e:
+            raise InvokeError(f"Gemini request failed: {str(e)}")
+
+        self._raise_gemini_error(response)
+        data = response.json()
+        candidates = data.get("candidates") or []
+        if not candidates:
+            feedback = data.get("promptFeedback")
+            raise InvokeError(
+                f"Gemini API returned no candidates: {json.dumps(feedback, ensure_ascii=False)}"
+                if feedback
+                else "Gemini API returned no candidates"
+            )
+
+        content = self._gemini_parts_to_content((candidates[0].get("content") or {}).get("parts") or [])
+        finish_reason = self._gemini_finish_reason(data)
+        if not content:
+            raise InvokeError(f"Gemini API returned empty content (finishReason: {finish_reason})")
+
+        usage = self._gemini_usage(model, credentials, prompt_messages, data.get("usageMetadata") or {})
+        return LLMResult(
+            model=model,
+            prompt_messages=[],
+            message=AssistantPromptMessage(content=content),
+            usage=usage,
+        )
+
+    def _invoke_gemini_stream(
+        self,
+        model: str,
+        credentials: dict,
+        payload: dict,
+        prompt_messages: list[PromptMessage],
+    ) -> Generator:
+        finish_reason = "stop"
+        usage_metadata: dict = {}
+        url = self._gemini_model_url(model, "streamGenerateContent") + "?alt=sse"
+
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(GEMINI_TIMEOUT_SECONDS, connect=GEMINI_CONNECT_TIMEOUT_SECONDS)
+            ) as client:
+                with client.stream(
+                    "POST",
+                    url,
+                    headers=self._gemini_headers(credentials.get("openai_api_key")),
+                    json=payload,
+                ) as response:
+                    if response.status_code >= 400:
+                        response.read()
+                        self._raise_gemini_error(response)
+
+                    for line in response.iter_lines():
+                        if not line or not line.strip().startswith("data:"):
+                            continue
+                        data_str = line.strip()[len("data:"):].strip()
+                        if not data_str or data_str == "[DONE]":
+                            continue
+                        try:
+                            event = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(event, dict):
+                            continue
+                        if event.get("error"):
+                            error = event["error"]
+                            message = error.get("message") if isinstance(error, dict) else str(error)
+                            raise InvokeError(f"Gemini API error: {message}")
+                        if event.get("usageMetadata"):
+                            usage_metadata = event["usageMetadata"]
+
+                        for candidate in event.get("candidates") or []:
+                            chunk_content = self._gemini_parts_to_content(
+                                (candidate.get("content") or {}).get("parts") or []
+                            )
+                            if chunk_content:
+                                yield LLMResultChunk(
+                                    model=model,
+                                    prompt_messages=[],
+                                    delta=LLMResultChunkDelta(
+                                        index=0,
+                                        message=AssistantPromptMessage(content=chunk_content),
+                                    ),
+                                )
+                            if candidate.get("finishReason"):
+                                finish_reason = self._map_gemini_finish_reason(candidate["finishReason"])
+        except httpx.HTTPError as e:
+            raise InvokeError(f"Gemini request failed: {str(e)}")
+
+        usage = self._gemini_usage(model, credentials, prompt_messages, usage_metadata)
+        yield LLMResultChunk(
+            model=model,
+            prompt_messages=[],
+            delta=LLMResultChunkDelta(
+                index=0,
+                message=AssistantPromptMessage(content=""),
+                usage=usage,
+                finish_reason=finish_reason,
+            ),
+        )
+
+    def _validate_gemini_credentials(self, model: str, api_key: str) -> None:
+        try:
+            response = httpx.get(
+                f"{GEMINI_BASE_URL}/models",
+                headers=self._gemini_headers(api_key),
+                timeout=GEMINI_CONNECT_TIMEOUT_SECONDS,
+            )
+        except httpx.HTTPError as e:
+            raise CredentialsValidateFailedError(f"API error: {str(e)}")
+
+        if response.status_code in (401, 403):
+            raise CredentialsValidateFailedError("Invalid API Key")
+        if response.status_code >= 400:
+            raise CredentialsValidateFailedError(
+                f"API error ({response.status_code}): {self._gemini_error_message(response)}"
+            )
+
+        model_name = (model or "").removeprefix("models/")
+        available_models = {
+            (item.get("name") or "").removeprefix("models/")
+            for item in (response.json().get("models") or [])
+            if isinstance(item, dict)
+        }
+        if model_name not in available_models:
+            raise CredentialsValidateFailedError(f"Model {model} is not available for this API Key")
 
     def _update_usage_with_details(self, usage: LLMUsage, chunk_usage) -> LLMUsage:
         """
@@ -644,6 +972,10 @@ class UcloudMaasLargeLanguageModel(LargeLanguageModel):
             if not key:
                 raise CredentialsValidateFailedError("API Key is required")
 
+            if self._is_gemini_model(model):
+                self._validate_gemini_credentials(model, key)
+                return
+
             client = self._get_client(key)
             test_response = client.chat.completions.create(
                 model=model,
@@ -704,15 +1036,21 @@ class UcloudMaasLargeLanguageModel(LargeLanguageModel):
         models = self.predefined_models()
         model_map = {model.model: model for model in models}
         if base_model not in model_map:
-            base_model_schema = AIModelEntity(
-                model=model,
-                label=I18nObject(zh_Hans=model, en_US=model),
-                model_type=ModelType.LLM,
-                features=[],
-                fetch_from=FetchFrom.CUSTOMIZABLE_MODEL,
-                model_properties={},
-                parameter_rules=[],
-            )
+            # Manually added Gemini image models share the same capabilities
+            # (image input/output) as the predefined Gemini image models.
+            fallback_schema = model_map.get("gemini-nano-banana-3") if self._gemini_supports_image_output(model) else None
+            if fallback_schema:
+                base_model_schema = fallback_schema
+            else:
+                base_model_schema = AIModelEntity(
+                    model=model,
+                    label=I18nObject(zh_Hans=model, en_US=model),
+                    model_type=ModelType.LLM,
+                    features=[],
+                    fetch_from=FetchFrom.CUSTOMIZABLE_MODEL,
+                    model_properties={},
+                    parameter_rules=[],
+                )
         else:
             base_model_schema = model_map[base_model]
 

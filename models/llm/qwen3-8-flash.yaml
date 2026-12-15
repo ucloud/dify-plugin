@@ -1,7 +1,7 @@
-model: doubao-seed-2-0-mini-260215
+model: qwen3.8-flash
 label:
-  zh_Hans: doubao-seed-2-0-mini-260215
-  en_US: doubao-seed-2-0-mini-260215
+  zh_Hans: qwen3.8-flash
+  en_US: qwen3.8-flash
 model_type: llm
 features:
   - multi-tool-call
@@ -11,7 +11,7 @@ features:
   - tool-call
 model_properties:
   mode: chat
-  context_size: 262144
+  context_size: 1000000
 parameter_rules:
   - name: temperature
     use_template: temperature
@@ -23,27 +23,23 @@ parameter_rules:
     use_template: frequency_penalty
   - name: max_tokens
     use_template: max_tokens
-    default: 16000
+    default: 32000
     min: 1
     max: 65535
   - name: response_format
     use_template: response_format
-  - name: thinking
+  - name: enable_thinking
     label:
       zh_Hans: 思考模式
       en_US: Thinking Mode
-    type: string
+    type: boolean
     help:
-      zh_Hans: 控制思考模式（thinking.type）。enabled 强制开启，disabled 强制关闭，auto 由模型自行判断。
-      en_US: Controls thinking mode (thinking.type). enabled forces it on, disabled forces it off, auto lets the model decide.
+      zh_Hans: 是否开启思考模式（enable_thinking）。关闭后模型直接回答，可降低延迟与 Token 消耗。
+      en_US: Whether to enable thinking (enable_thinking). Disable it to reduce latency and token usage.
     required: false
-    default: enabled
-    options:
-      - enabled
-      - disabled
-      - auto
+    default: true
 pricing:
-  input: '0.0002'
-  output: '0.002'
+  input: '0.0008'
+  output: '0.0027'
   unit: '0.001'
   currency: CNY

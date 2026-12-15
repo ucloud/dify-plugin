@@ -1,0 +1,67 @@
+model: gemini-nano-banana-3
+label:
+  zh_Hans: Gi Nano Banana 3
+  en_US: Gi Nano Banana 3
+model_type: llm
+features:
+  - vision
+model_properties:
+  mode: chat
+  context_size: 131072
+parameter_rules:
+  - name: image_size
+    label:
+      zh_Hans: 输出分辨率
+      en_US: Output Resolution
+    type: string
+    help:
+      zh_Hans: 生成或编辑图片的输出分辨率，支持 1K/2K/4K/8K；留空时使用官方默认值 1K。4K/8K 耗时较长。
+      en_US: Output resolution for generated or edited images. Supports 1K/2K/4K/8K; defaults to 1K when empty. 4K/8K take longer.
+    required: false
+    options:
+      - 1K
+      - 2K
+      - 4K
+      - 8K
+  - name: aspect_ratio
+    label:
+      zh_Hans: 画面比例
+      en_US: Aspect Ratio
+    type: string
+    help:
+      zh_Hans: 输出图片宽高比。文生图留空时由模型根据提示词决定；图片编辑时建议留空以保持原图比例。
+      en_US: Output aspect ratio. Leave empty for text-to-image (model decides) and for image editing (keeps the input ratio).
+    required: false
+    options:
+      - "1:1"
+      - "3:2"
+      - "2:3"
+      - "3:4"
+      - "4:3"
+      - "4:5"
+      - "5:4"
+      - "9:16"
+      - "16:9"
+      - "21:9"
+      - "1:4"
+      - "4:1"
+      - "1:8"
+      - "8:1"
+  - name: thinking_level
+    label:
+      zh_Hans: 思考等级
+      en_US: Thinking Level
+    type: string
+    help:
+      zh_Hans: 模型思考等级，越高效果越好但思考 Token 消耗越大；留空时使用官方默认值 MEDIUM。
+      en_US: Thinking level. Higher levels improve quality with more thinking tokens; defaults to MEDIUM when empty.
+    required: false
+    options:
+      - MINIMAL
+      - MEDIUM
+      - HIGH
+pricing:
+  input: '0'
+  output: '0'
+  unit: '0.001'
+  currency: CNY

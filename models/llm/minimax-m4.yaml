@@ -1,7 +1,7 @@
-model: baidu/ernie-4.5-turbo-128k
+model: minimax-m4
 label:
-  zh_Hans: baidu/ernie-4.5-turbo-128k
-  en_US: baidu/ernie-4.5-turbo-128k
+  zh_Hans: minimax-m4
+  en_US: minimax-m4
 model_type: llm
 features:
   - multi-tool-call
@@ -11,7 +11,7 @@ features:
   - tool-call
 model_properties:
   mode: chat
-  context_size: 131072
+  context_size: 1000000
 parameter_rules:
   - name: temperature
     use_template: temperature
@@ -28,18 +28,8 @@ parameter_rules:
     max: 65535
   - name: response_format
     use_template: response_format
-  - name: enable_thinking
-    label:
-      zh_Hans: 思考模式
-      en_US: Thinking Mode
-    type: boolean
-    help:
-      zh_Hans: 是否开启思考模式（enable_thinking）。关闭后模型直接回答，可降低延迟与 Token 消耗。
-      en_US: Whether to enable thinking (enable_thinking). Disable it to reduce latency and token usage.
-    required: false
-    default: false
 pricing:
-  input: '0.0008'
-  output: '0.0032'
+  input: '0.005'
+  output: '0.02'
   unit: '0.001'
   currency: CNY

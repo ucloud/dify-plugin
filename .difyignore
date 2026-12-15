@@ -182,5 +182,6 @@ Thumbs.db
 # Dify plugin packages
 #  To prevent packaging repetitively
 *.difypkg
+.verification.dify.json
 
 generate_models.py
