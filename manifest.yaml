@@ -14,6 +14,9 @@ description:
   ja_JP: "UCloud をモデルプロバイダーとして統合する Dify プラグインで、Dify 内での AI モデルのシームレスなデプロイと利用を可能にします。"
   zh_Hans: "UCloud优刻得快速接入各大主流模型API服务，包括DeepSeek、Qwen、文心一言、Flux等一系列大语言、文生图等场景的热门模型，零门槛上手开箱即用。"
   pt_BR: "Um plugin do Dify que integra o UCloud como provedor de modelos, permitindo a implantação e uso contínuos de modelos de IA no Dify."
+tags:
+  - llm
+  - model_provider
 icon: icon.png
 resource:
   memory: 268435456
